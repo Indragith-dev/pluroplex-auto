@@ -72,7 +72,8 @@ jobs:
           if [ ! -f "$DIR/manifest.json" ]; then echo "Nothing queued for this slot."; exit 0; fi
           git config user.name "pluroplex-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "${{ steps.slot.outputs.branch }}"
+          git fetch -q origin main   # base the review branch on the latest main, never an older workflow file
+          git checkout -b "${{ steps.slot.outputs.branch }}" origin/main
           git add "$DIR" && git commit -m "Slot ${{ steps.slot.outputs.date }} ${{ steps.slot.outputs.slot }} IST"
           for i in 1 2 3 4 5; do git push -u origin "${{ steps.slot.outputs.branch }}" && break; echo "push failed, retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
           URL=$(gh pr create --title "Approve: ${{ steps.slot.outputs.date }} ${{ steps.slot.outputs.slot }} IST" \

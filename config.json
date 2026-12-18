@@ -199,5 +199,6 @@
     "casino",
     "darts"
   ],
-  "gemini_batch": 4
+  "gemini_batch": 4,
+  "spares": 3
 }

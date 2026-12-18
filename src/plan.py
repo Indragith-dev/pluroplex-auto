@@ -65,7 +65,7 @@ def main():
     want_total = {t: want_p[t] + want_s[t] for t in cfg['mix']}
     pool = []
     for t, k in want_total.items():
-        pool += [r for r in ranked if r['topic'] == t][:k + 6]   # spares: the editor rejects some, some have no photo
+        pool += [r for r in ranked if r['topic'] == t][:k + int(cfg.get('spares', 3))]   # spares: the editor rejects some, some have no photo
     if not pool:
         sys.exit('Nothing to post: no ranked stories.')
 
