@@ -13,6 +13,7 @@ concurrency: publish
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env: { PYTHONUNBUFFERED: "1" }
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
