@@ -15,6 +15,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}     # fine-grained PAT, this repo only, "Secrets: read and write"
           OLD: ${{ secrets.IG_ACCESS_TOKEN }}
         run: |
+          if [ -z "$OLD" ]; then echo "Instagram not connected yet, nothing to refresh"; exit 0; fi
           NEW=$(curl -s "https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=$OLD" | jq -r .access_token)
           if [ -z "$NEW" ] || [ "$NEW" = "null" ]; then echo "refresh failed"; exit 1; fi
           echo "::add-mask::$NEW"

@@ -72,6 +72,9 @@ def main():
     now = dt.datetime.now(dt.timezone.utc)
     stale = dt.timedelta(hours=cfg['stale_after_hours'])
     done, changed = 0, []
+    if not a.dry_run and not (os.environ.get('IG_ACCESS_TOKEN') and os.environ.get('IG_USER_ID')):
+        print('Instagram is not connected yet (IG_ACCESS_TOKEN / IG_USER_ID secrets missing): nothing published.')
+        return
     if not a.dry_run:
         used, total = quota(cfg)
         if used >= total - 2:
