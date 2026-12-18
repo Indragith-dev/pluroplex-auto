@@ -37,6 +37,11 @@ def publish_item(cfg, it, raw_base):
     base = graph(cfg); uid = os.environ['IG_USER_ID']
     urls = [raw_base + f for f in it['files']]
     alt = {'alt_text': it['alt_text']} if it.get('alt_text') else {}
+    if it['kind'] == 'reel':   # our own 8 s video made from the story card; also shown on the feed grid
+        cid = call('POST', f'{base}/{uid}/media', media_type='REELS', video_url=urls[0], caption=it['caption'],
+                   share_to_feed='true')['id']
+        wait_ready(base, cid, tries=60)   # video processing takes longer than images
+        return call('POST', f'{base}/{uid}/media_publish', creation_id=cid)['id']
     if it['kind'] == 'story':
         cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], media_type='STORIES')['id']
     elif len(urls) == 1:

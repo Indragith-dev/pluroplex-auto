@@ -14,13 +14,22 @@ Free, always-on Instagram posting for @pluroplex, running on GitHub Actions. No 
 
 Stories without a usable real photo are dropped, never posted with a text-only card. If a slot has fewer good stories with photos, it posts fewer.
 
-Each slot is 3 feed carousels (cover → info slide → PLUROPLEX end slide) plus 3 stories, so 12 + 12 a day.
+Each slot is 3 feed carousels (cover → info slide → PLUROPLEX end slide), 3 stories and 1 Reel, so 12 + 12 + 4 a day
+(28 publishes, well under Instagram's API limit). If a slot is short on stories, the story versions of its posts fill in.
+
+**Sizes:** feed posts are 1080×1350 (4:5, the tallest feed size), stories and Reels are 1080×1920 (9:16).
+The profile grid now shows posts cropped to 3:4, so text and the logo stay at least 64 px from the sides.
+
+**Reels:** our own 8-second video of the top story's 9:16 card (slow push-in, silent track). No other page's video is used.
+Instagram's licensed music can't be added through the API; add a sound in the app if you want one.
 The mix is balanced across the day at 70 % India/Kerala, 20 % global and 10 % sport. You can change it in `config.json`.
 
 ## Relevance
 
-1. **Signals:** Google Trends India (trending searches) and yesterday's most-viewed Wikipedia articles (English and Malayalam).
-2. **Candidates:** GDELT news article lists per topic, plus the news linked to each Google trend.
+1. **Signals:** Google Trends Kerala, India and US (trending searches) and yesterday's most-viewed Wikipedia articles (English and Malayalam).
+2. **Candidates:** the news linked to each Google trend (Kerala trends bring Malayalam headlines from Kerala outlets), the most-read
+   Malayalam Wikipedia pages that are films or people in entertainment or sport, top English Wikipedia pages, and GDELT news lists.
+   Gemini reads Malayalam headlines, writes in English, and sets the topic (Kerala/India, global, sport).
 3. **Ranking score:** freshness + how many outlets carry the story + overlap with trending searches + topic keywords + search traffic.
    Stories already queued in the last 3 days are dropped, and so are `skip_words` (gold rate, weather, crime, politics…).
 4. **Editor pass:** Gemini scores each one 1–10 for a 16–30 Kerala/India pop-culture audience. Anything under `min_relevance` (7) is dropped.
@@ -29,9 +38,14 @@ The mix is balanced across the day at 70 % India/Kerala, 20 % global and 10 % sp
 ## Content rules built in
 
 - The text is written in our own words, from facts in the headline only, with the source credited in the caption.
-- Photos only come from Wikimedia Commons with free licences (CC0, PD, CC BY, CC BY-SA), credited on the card and in the caption. Otherwise the card uses the typographic design.
+- Photos only come from Wikimedia Commons with free licences (CC0, PD, CC BY, CC BY-SA), credited on the card and in the caption,
+  or from official stills you drop in `press/`. People stories need one clear face (group and wide stage shots are rejected), and
+  the crop is centred on that face. No photo means the story is dropped.
   It never takes photos or videos from other pages or agencies, because that's what gets pages copyright-struck.
-- The PLUROPLEX logo is in the bottom-right of every card, and every carousel ends with the PLUROPLEX slide.
+- The PLUROPLEX logo is in the bottom-right of every card, and every carousel ends with the PLUROPLEX slide (stacked PLURO / PLEX cracked logo).
+- Instagram search: the caption's first line carries the main keyword, up to 3 more search keywords are added, at most 5 specific hashtags
+  (Instagram's cap since Dec 2025), and every feed post gets alt text.
+- Gemini never guesses a name the headline doesn't give.
 
 ## One-time setup (accounts are yours to create)
 

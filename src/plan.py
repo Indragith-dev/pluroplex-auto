@@ -4,7 +4,7 @@ usage: python src/plan.py [--slot 12:00] [--date 2026-12-18]
 """
 import argparse, datetime as dt, glob, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gather, images, render, writer
+import gather, images, reel, render, writer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -70,6 +70,8 @@ def main():
         sys.exit('Nothing to post: no ranked stories.')
 
     written = {w['id']: w for w in writer.write(pool, cfg)}
+    for c in pool:   # the editor read the story, so its topic beats keyword matching (e.g. Malayalam cricket headlines)
+        if written.get(c['id'], {}).get('topic') in cfg['mix']: c['topic'] = written[c['id']]['topic']
     good = [(c, written[c['id']]) for c in pool if c['id'] in written
             and written[c['id']].get('relevance', 0) >= cfg['min_relevance']]
     good.sort(key=lambda cw: -(cw[1]['relevance'] * 2 + cw[0]['score']))
@@ -109,10 +111,20 @@ def main():
         if len(stories) >= sum(want_s.values()): break
         if cw not in stories: stories.append(cw)
     if no_photo: print('dropped (no usable photo):', '; '.join(no_photo))
+    reels = stories[:int(cfg['per_slot'].get('reels', 1))]   # the top story also goes out as a short Reel
     spread = cfg['spread_minutes']
-    for kind, group in (('post', posts), ('story', stories)):
+
+    def full_caption(w, credit):
+        tags = ' '.join('#' + h.lstrip('#').replace(' ', '') for h in w.get('hashtags', [])[:5])   # Instagram caps posts at 5
+        cap = w['caption'].strip()
+        kw = [k for k in w.get('keywords', []) if k and k.lower() not in cap.lower()]
+        if kw: cap += '\n\n' + ' · '.join(kw[:3])   # search keywords the caption didn't already use
+        out = f"{cap}\n\n{tags}"
+        return out + f"\n\n{credit}" if credit else out
+
+    for kind, group in (('post', posts), ('story', stories), ('reel', reels)):
         for i, (c, w) in enumerate(group):
-            offset = int(spread * i / max(1, len(group))) + (0 if kind == 'post' else 20)
+            offset = int(spread * i / max(1, len(group))) + {'post': 0, 'story': 20, 'reel': 45}[kind]
             when = slot_start + dt.timedelta(minutes=offset)
             photo, pic = photos[c['id']]
             credit = photo['credit']
@@ -127,12 +139,14 @@ def main():
                     files.append(render.save_jpeg(render.text_slide(brand, w.get('slide_title', ''), w['bullets'], 2, 3),
                                                   os.path.join(slot_dir, f'{stem}_2.jpg')))
                 files.append(render.save_jpeg(render.end_slide(brand), os.path.join(slot_dir, f'{stem}_end.jpg')))
-                tags = ' '.join('#' + h.lstrip('#').replace(' ', '') for h in w.get('hashtags', [])[:5])   # Instagram caps posts at 5
-                cap = w['caption'].strip()
-                kw = [k for k in w.get('keywords', []) if k and k.lower() not in cap.lower()]
-                if kw: cap += '\n\n' + ' · '.join(kw[:3])   # search keywords the caption didn't already use
-                caption = f"{cap}\n\n{tags}"
-                if credit: caption += f"\n\n{credit}"
+                caption = full_caption(w, credit)
+            elif kind == 'reel':
+                card = os.path.join(slot_dir, f'{stem}_card.jpg')
+                render.save_jpeg(render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
+                                              pic, credit or src_line, render.STORY, keyword=w['tag']), card)
+                files.append(reel.make_reel(card, os.path.join(slot_dir, f'{stem}.mp4')))
+                os.remove(card)
+                caption = full_caption(w, credit)
             else:
                 st = render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
                                   pic, credit or src_line, render.STORY, keyword=w['tag'])
@@ -152,7 +166,7 @@ def main():
            'items': items}
     json.dump(man, open(os.path.join(slot_dir, 'manifest.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
     write_review(man, slot_dir)
-    print(f'queued {len(posts)} posts + {len(stories)} stories in {os.path.relpath(slot_dir, ROOT)}')
+    print(f'queued {len(posts)} posts + {len(stories)} stories + {len(reels)} reels in {os.path.relpath(slot_dir, ROOT)}')
 
 
 def write_review(man, slot_dir):
@@ -166,7 +180,8 @@ def write_review(man, slot_dir):
         t = (dt.datetime.fromisoformat(it['scheduled_utc'].replace('Z', '+00:00')) + off).strftime('%H:%M')
         lines.append(f"### {it['kind'].upper()} at {t} IST · {it['topic']} · relevance {it['relevance']}/10")
         lines.append(f"**{it['headline']}**  \nFrom: [{it['source']}]({it['source_url']})")
-        lines.append(' '.join(f"<img src=\"{base}{f}\" width=\"180\">" for f in it['files']))
+        lines.append(' '.join(f"[Watch the Reel (8 s video)]({base}{f})" if f.endswith('.mp4')
+                              else f"<img src=\"{base}{f}\" width=\"180\">" for f in it['files']))
         if it.get('keywords'):
             lines.append('Search keywords: ' + ', '.join(it['keywords']))
         if it.get('alt_text'):

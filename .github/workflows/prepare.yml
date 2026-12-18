@@ -79,7 +79,7 @@ jobs:
           URL=$(gh pr create --title "Approve: ${{ steps.slot.outputs.date }} ${{ steps.slot.outputs.slot }} IST" \
                 --body-file "$DIR/REVIEW.md" --base main --head "${{ steps.slot.outputs.branch }}")
           echo "url=$URL" >> $GITHUB_OUTPUT
-          python -c "import json;m=json.load(open('$DIR/manifest.json'));i=m['items'];print('summary='+f\"{sum(x['kind']=='post' for x in i)} posts + {sum(x['kind']=='story' for x in i)} stories\");print('cover='+i[0]['files'][0])" >> $GITHUB_OUTPUT
+          python -c "import json;m=json.load(open('$DIR/manifest.json'));i=m['items'];print('summary='+f\"{sum(x['kind']=='post' for x in i)} posts + {sum(x['kind']=='story' for x in i)} stories + {sum(x['kind']=='reel' for x in i)} reel\");print('cover='+i[0]['files'][0])" >> $GITHUB_OUTPUT
 
       - name: Send the approval request to your phone (ntfy)
         if: steps.pr.outputs.url != ''

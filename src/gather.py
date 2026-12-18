@@ -20,7 +20,7 @@ def now_utc():
 
 
 def tokens(text):
-    return [w for w in re.findall(r"[a-z0-9]+", (text or '').lower()) if w not in STOP and len(w) > 2]
+    return [w for w in re.findall(r"[a-z0-9ഀ-ൿ]+", (text or '').lower()) if w not in STOP and len(w) > 2]
 
 
 # ---------- signals ----------
@@ -104,15 +104,47 @@ def wiki_candidates(cfg, titles, limit=25):
     return out
 
 
+CULTURE = re.compile(r'\b(film|actor|actress|director|filmmaker|singer|composer|musician|rapper|band|album|song|'
+                     r'television|series|show|festival|cricketer|footballer|athlete|chess|player|comedian|'
+                     r'influencer|youtuber|model|dancer|screenwriter|producer)\b', re.I)
+
+
+def ml_candidates(cfg, ml_titles, limit=40):
+    """Most-read Malayalam Wikipedia pages = what Kerala is looking up today. Kept only when the English article
+    is a film, a person in entertainment/sport or a cultural event; the English summary is the fact base."""
+    out, titles = [], [t for t in ml_titles[:limit] if ':' not in t or t.count(':') == 1 and not t.startswith(('പ്രത്യേകം', 'വിക്കി'))]
+    js = {}
+    for attempt in range(4):   # Wikipedia sometimes answers with an error page; wait and retry
+        try:
+            js = requests.get('https://ml.wikipedia.org/w/api.php', headers=UA, timeout=30, params={
+                'action': 'query', 'format': 'json', 'prop': 'langlinks', 'lllang': 'en', 'lllimit': 'max',
+                'titles': '|'.join(titles[:50])}).json()
+            break
+        except Exception as e:
+            print('ml langlinks retry:', e); time.sleep(5 * (attempt + 1))
+    skip = [w.lower() for w in cfg.get('skip_words', [])]
+    for pg in js.get('query', {}).get('pages', {}).values():
+        en = (pg.get('langlinks') or [{}])[0].get('*')
+        if not en or en.startswith(('List of', '20')): continue
+        desc, extract = wiki_summary(en)
+        text = f'{en} {desc}'
+        if not extract or not CULTURE.search(desc) or any(w in text.lower() for w in skip): continue
+        topic = classify(text, cfg) or classify(extract[:300], cfg) or 'kerala_india'
+        out.append({'title': f'{en}: {desc}', 'url': f'https://en.wikipedia.org/wiki/{en.replace(" ", "_")}',
+                    'source': 'Wikipedia (trending in Kerala)', 'published': now_utc(), 'topic': topic,
+                    'facts': extract[:700], 'trend_traffic': 5000, 'kerala_trend': True})
+    return out
+
+
 def collect(cfg):
     trends = []
     for geo in cfg.get('trend_geos', ['IN-KL', 'IN', 'US']):
         for t in google_trends(geo):
             t['geo'] = geo; trends.append(t)
     wiki_en = wiki_top('en.wikipedia')
-    wiki = wiki_en + wiki_top('ml.wikipedia', 40)
-    signal = [t['query'] for t in trends] + wiki
-    cands = wiki_candidates(cfg, wiki_en)
+    wiki_ml = wiki_top('ml.wikipedia', 40)
+    signal = [t['query'] for t in trends] + wiki_en + wiki_ml
+    cands = wiki_candidates(cfg, wiki_en) + ml_candidates(cfg, wiki_ml)
     for name, tp in cfg['topics'].items():
         for q in tp['gdelt']:
             for a in gdelt(q):
@@ -122,6 +154,7 @@ def collect(cfg):
         for n in t['news'][:2]:
             if n['title']:
                 topic = classify(n['title'] + ' ' + t['query'], cfg)
+                if not topic and re.search(r'\s(vs\.?|v)\s', ' ' + t['query'] + ' ' + n['title'] + ' ', re.I): topic = 'sports'   # 'lecce vs inter'
                 if not topic and t['geo'] == 'IN-KL': topic = 'kerala_india'   # trending in Kerala is relevant by itself
                 cands.append({'title': n['title'], 'url': n['url'], 'source': n['source'], 'published': now_utc(),
                               'topic': topic, 'trend_query': t['query'], 'trend_traffic': t['traffic'] or 1000,
@@ -140,9 +173,10 @@ def rank(cands, signal, cfg, history_titles=()):
     skip = [w.lower() for w in cfg.get('skip_words', [])]
     sig_tokens = [set(tokens(s)) for s in signal if s]
     hist = [tokens(h) for h in history_titles]
-    # English-only titles for an English page
-    cands = [c for c in cands if c.get('title') and c.get('lang', 'English') in ('', 'English')
-             and re.search(r'[a-zA-Z]', c['title']) and not re.search(r'[ऀ-෿]', c['title'])]
+    # English or Malayalam headlines only (the writer turns Malayalam into English); no other languages
+    other = re.compile(r'[ऀ-೿඀-෿]|[äöüßàèìòù]|\b(der|die|und|heute|il|della|dei|und|nach|gegen)\b', re.I)
+    cands = [c for c in cands if c.get('title') and c.get('lang', 'English') in ('', 'English', 'Malayalam')
+             and re.search(r'[a-zA-Zഀ-ൿ]', c['title']) and not other.search(c['title'])]
     clusters = []
     for c in cands:
         tk = tokens(c['title'])

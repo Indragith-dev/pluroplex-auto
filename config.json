@@ -11,7 +11,8 @@
   ],
   "per_slot": {
     "posts": 3,
-    "stories": 3
+    "stories": 3,
+    "reels": 1
   },
   "spread_minutes": 150,
   "max_posts_per_day": 16,
