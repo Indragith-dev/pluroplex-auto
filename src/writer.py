@@ -82,7 +82,7 @@ def _call(batch, url, key):
     try:
         items = json.loads(r.json()['candidates'][0]['content']['parts'][0]['text'])['items']
     except (KeyError, IndexError, ValueError) as e:
-        print(f'Gemini returned unreadable JSON ({e}); skipping this batch')
-        return []
+        print(f'Gemini returned unreadable JSON ({e}); trying the next model')
+        return None
     ids = {c['id'] for c in batch}
     return [it for it in items if it.get('id') in ids]
