@@ -1,0 +1,98 @@
+"""Publish approved queue items that are due, through the Instagram API with Instagram Login.
+
+Runs from GitHub Actions every ~20 minutes on main. Only manifests on main are approved (merged PRs).
+Images are served from the public repo via raw.githubusercontent.com, which is what Instagram fetches.
+Env: IG_USER_ID, IG_ACCESS_TOKEN, GITHUB_REPOSITORY. --dry-run prints what would go out.
+"""
+import argparse, datetime as dt, glob, json, os, sys, time
+import requests
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def graph(cfg):
+    return f"https://graph.instagram.com/{cfg['graph_version']}"
+
+
+def call(method, url, **params):
+    params['access_token'] = os.environ['IG_ACCESS_TOKEN']
+    r = requests.request(method, url, data=params if method == 'POST' else None,
+                         params=params if method == 'GET' else None, timeout=120)
+    js = r.json() if r.content else {}
+    if r.status_code >= 400 or 'error' in js:
+        raise RuntimeError(f"{method} {url.split('/')[-1]} -> {r.status_code}: {json.dumps(js.get('error', js))[:400]}")
+    return js
+
+
+def wait_ready(base, cid, tries=20):
+    for _ in range(tries):
+        st = call('GET', f'{base}/{cid}', fields='status_code').get('status_code')
+        if st == 'FINISHED': return
+        if st in ('ERROR', 'EXPIRED'): raise RuntimeError(f'container {cid} {st}')
+        time.sleep(5)
+    raise RuntimeError(f'container {cid} not ready')
+
+
+def publish_item(cfg, it, raw_base):
+    base = graph(cfg); uid = os.environ['IG_USER_ID']
+    urls = [raw_base + f for f in it['files']]
+    if it['kind'] == 'story':
+        cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], media_type='STORIES')['id']
+    elif len(urls) == 1:
+        cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], caption=it['caption'])['id']
+    else:
+        kids = [call('POST', f'{base}/{uid}/media', image_url=u, is_carousel_item='true')['id'] for u in urls]
+        for k in kids: wait_ready(base, k)
+        cid = call('POST', f'{base}/{uid}/media', media_type='CAROUSEL', children=','.join(kids), caption=it['caption'])['id']
+    wait_ready(base, cid)
+    return call('POST', f'{base}/{uid}/media_publish', creation_id=cid)['id']
+
+
+def quota(cfg):
+    try:
+        js = call('GET', f"{graph(cfg)}/{os.environ['IG_USER_ID']}/content_publishing_limit", fields='quota_usage,config')
+        d = js['data'][0]; return d.get('quota_usage', 0), d.get('config', {}).get('quota_total', 50)
+    except Exception as e:
+        print('quota check failed:', e); return 0, 50
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--max', type=int, default=2, help='items per run, keeps posts spaced out')
+    a = ap.parse_args()
+    cfg = json.load(open(os.path.join(ROOT, 'config.json'), encoding='utf-8'))
+    raw_base = f"https://raw.githubusercontent.com/{os.environ.get('GITHUB_REPOSITORY', 'OWNER/REPO')}/main/"
+    now = dt.datetime.now(dt.timezone.utc)
+    stale = dt.timedelta(hours=cfg['stale_after_hours'])
+    done, changed = 0, []
+    if not a.dry_run:
+        used, total = quota(cfg)
+        if used >= total - 2:
+            sys.exit(f'Instagram publishing quota nearly used: {used}/{total}')
+    for m in sorted(glob.glob(os.path.join(ROOT, 'queue', '*', '*', 'manifest.json'))):
+        if '_test' in m or '_preview' in m: continue
+        man = json.load(open(m, encoding='utf-8')); dirty = False
+        for it in man['items']:
+            if it['status'] != 'queued': continue
+            due = dt.datetime.fromisoformat(it['scheduled_utc'].replace('Z', '+00:00'))
+            if due > now: continue
+            if now - due > stale:
+                it['status'] = 'skipped_stale'; dirty = True; continue
+            if done >= a.max: break
+            print(f"{'[dry] ' if a.dry_run else ''}{it['kind']}: {it['headline']}")
+            if a.dry_run:
+                done += 1; continue
+            try:
+                it['media_id'] = publish_item(cfg, it, raw_base)
+                it['status'] = 'published'
+                it['published_utc'] = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            except Exception as e:
+                it['status'] = 'error'; it['error'] = str(e)[:300]; print('  failed:', e)
+            dirty = True; done += 1
+        if dirty and not a.dry_run:
+            json.dump(man, open(m, 'w', encoding='utf-8'), ensure_ascii=False, indent=2); changed.append(m)
+    print(f'{done} item(s) handled; {len(changed)} manifest(s) updated')
+
+
+if __name__ == '__main__':
+    main()

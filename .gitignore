@@ -1,0 +1,5 @@
+queue/_test/
+queue/_preview/
+__pycache__/
+*.pyc
+.env

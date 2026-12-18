@@ -1,0 +1,166 @@
+"""Prepare one review slot: gather trends, rank, write, render cards, and write queue/<date>/<HHMM>/manifest.json.
+
+usage: python src/plan.py [--slot 12:00] [--date 2026-12-18]
+"""
+import argparse, datetime as dt, glob, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gather, images, render, writer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def ist_now(cfg):
+    return dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=cfg['timezone_offset_minutes'])
+
+
+def load_history(days=3):
+    """Titles and topics of everything already queued in the last few days (dedupe + daily mix)."""
+    out = []
+    for m in glob.glob(os.path.join(ROOT, 'queue', '*', '*', 'manifest.json')):
+        try:
+            d = dt.date.fromisoformat(m.replace('\\', '/').split('/')[-3])
+        except ValueError:
+            continue
+        if (dt.date.today() - d).days <= days:
+            for it in json.load(open(m, encoding='utf-8'))['items']:
+                out.append({**it, 'date': d.isoformat()})
+    return out
+
+
+def want_for_slot(cfg, kind, made_today, n):
+    """Spread the 70/20/10 mix across the day: give this slot to the topics furthest behind their daily target."""
+    per_day = min(cfg['per_slot'][kind] * len(cfg['slots_ist']),
+                  cfg['max_posts_per_day' if kind == 'posts' else 'max_stories_per_day'])
+    target = {t: per_day * s for t, s in cfg['mix'].items()}
+    have = {t: sum(1 for h in made_today if h['kind'] == kind[:-1] and h['topic'] == t) for t in cfg['mix']}
+    want = {t: 0 for t in cfg['mix']}
+    for _ in range(n):
+        t = max(cfg['mix'], key=lambda t: target[t] - have[t] - want[t])
+        want[t] += 1
+    return want
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--slot'); ap.add_argument('--date'); ap.add_argument('--out', default=os.path.join(ROOT, 'queue'))
+    a = ap.parse_args()
+    cfg = json.load(open(os.path.join(ROOT, 'config.json'), encoding='utf-8'))
+    now = ist_now(cfg)
+    date = a.date or now.date().isoformat()
+    slot = a.slot or min(cfg['slots_ist'], key=lambda s: abs((dt.datetime.combine(now.date(), dt.time.fromisoformat(s))
+                                                                - now.replace(tzinfo=None)).total_seconds()))
+    slot_dir = os.path.join(a.out, date, slot.replace(':', ''))
+    brand = render.Brand(cfg)
+
+    hist = load_history()
+    made_today = [h for h in hist if h['date'] == date]
+    n_posts = cfg['per_slot']['posts']; n_stories = cfg['per_slot']['stories']
+    want_p = want_for_slot(cfg, 'posts', made_today, n_posts)
+    want_s = want_for_slot(cfg, 'stories', made_today, n_stories)
+    print('slot', date, slot, '| posts', want_p, '| stories', want_s)
+
+    cands, signal = gather.collect(cfg)
+    ranked = gather.rank(cands, signal, cfg, [h['title'] for h in hist])
+    print(f'{len(cands)} candidates -> {len(ranked)} ranked stories')
+    want_total = {t: want_p[t] + want_s[t] for t in cfg['mix']}
+    pool = []
+    for t, k in want_total.items():
+        pool += [r for r in ranked if r['topic'] == t][:k + 6]   # spares: the editor rejects some, some have no photo
+    if not pool:
+        sys.exit('Nothing to post: no ranked stories.')
+
+    written = {w['id']: w for w in writer.write(pool, cfg)}
+    good = [(c, written[c['id']]) for c in pool if c['id'] in written
+            and written[c['id']].get('relevance', 0) >= cfg['min_relevance']]
+    good.sort(key=lambda cw: -(cw[1]['relevance'] * 2 + cw[0]['score']))
+
+    slot_start = dt.datetime.fromisoformat(f'{date}T{slot}') - dt.timedelta(minutes=cfg['timezone_offset_minutes'])
+    items, used, used_photos, photos, no_photo = [], set(), set(), {}, []
+
+    def has_photo(c, w):
+        """A story only goes out with a real photo; otherwise it is dropped and the next one is tried."""
+        if c['id'] not in photos:
+            p = images.find(w.get('image_subjects') or [], w['headline'], used_photos)
+            pic = render.load_photo(p['data']) if p else None
+            photos[c['id']] = (p, pic) if pic else None
+            if pic: used_photos.add(p['page'])
+            else: no_photo.append(w['headline'])
+        return photos[c['id']] is not None
+
+    def take(kind, want):
+        chosen = []
+        for t, k in want.items():
+            for c, w in good:
+                if len([x for x in chosen if x[0]['topic'] == t]) >= k: break
+                if c['id'] in used or c['topic'] != t or not has_photo(c, w): continue
+                used.add(c['id']); chosen.append((c, w))
+        # fill any gap from other topics; if there still aren't enough with photos, post fewer
+        for c, w in good:
+            if len(chosen) >= sum(want.values()): break
+            if c['id'] not in used and has_photo(c, w): used.add(c['id']); chosen.append((c, w))
+        return chosen
+
+    posts, stories = take('posts', want_p), take('stories', want_s)
+    if no_photo: print('dropped (no usable photo):', '; '.join(no_photo))
+    spread = cfg['spread_minutes']
+    for kind, group in (('post', posts), ('story', stories)):
+        for i, (c, w) in enumerate(group):
+            offset = int(spread * i / max(1, len(group))) + (0 if kind == 'post' else 20)
+            when = slot_start + dt.timedelta(minutes=offset)
+            photo, pic = photos[c['id']]
+            credit = photo['credit']
+            src_line = f"Source: {c['source']}"
+            stem = f"{kind}{i + 1}"
+            files = []
+            if kind == 'post':
+                cov = render.cover(brand, w['headline'], w['tag'], w.get('highlight', ''), pic,
+                                   credit or src_line, render.POST, keyword=w['tag'])
+                files.append(render.save_jpeg(cov, os.path.join(slot_dir, f'{stem}_1.jpg')))
+                if w.get('bullets'):
+                    files.append(render.save_jpeg(render.text_slide(brand, w.get('slide_title', ''), w['bullets'], 2, 3),
+                                                  os.path.join(slot_dir, f'{stem}_2.jpg')))
+                files.append(render.save_jpeg(render.end_slide(brand), os.path.join(slot_dir, f'{stem}_end.jpg')))
+                tags = ' '.join('#' + h.lstrip('#').replace(' ', '') for h in w.get('hashtags', [])[:10])
+                caption = f"{w['caption'].strip()}\n\n{tags}"
+                if credit: caption += f"\n\n{credit}"
+            else:
+                st = render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
+                                  pic, credit or src_line, render.STORY, keyword=w['tag'])
+                files.append(render.save_jpeg(st, os.path.join(slot_dir, f'{stem}.jpg')))
+                caption = ''
+            items.append({'kind': kind, 'topic': c['topic'], 'title': c['title'], 'source': c['source'],
+                          'source_url': c['url'], 'relevance': w['relevance'], 'score': c['score'],
+                          'headline': w['headline'], 'caption': caption,
+                          'files': [os.path.relpath(f, ROOT).replace('\\', '/') for f in files],
+                          'scheduled_utc': when.strftime('%Y-%m-%dT%H:%M:%SZ'), 'status': 'queued'})
+
+    if not items:
+        print('No story had a usable real photo: nothing queued for this slot.'); return
+    os.makedirs(slot_dir, exist_ok=True)
+    man = {'date': date, 'slot': slot, 'created_utc': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+           'items': items}
+    json.dump(man, open(os.path.join(slot_dir, 'manifest.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    write_review(man, slot_dir)
+    print(f'queued {len(posts)} posts + {len(stories)} stories in {os.path.relpath(slot_dir, ROOT)}')
+
+
+def write_review(man, slot_dir):
+    """Markdown for the pull request: what will go out, when, why it was picked."""
+    repo = os.environ.get('GITHUB_REPOSITORY'); branch = os.environ.get('REVIEW_BRANCH', 'main')
+    base = f'https://raw.githubusercontent.com/{repo}/{branch}/' if repo else '../../../'
+    off = dt.timedelta(minutes=330)
+    lines = [f"## PLUROPLEX slot {man['date']} {man['slot']} IST",
+             'Merge this PR to approve. Delete a card\'s files and its entry in manifest.json to drop it.', '']
+    for it in man['items']:
+        t = (dt.datetime.fromisoformat(it['scheduled_utc'].replace('Z', '+00:00')) + off).strftime('%H:%M')
+        lines.append(f"### {it['kind'].upper()} at {t} IST · {it['topic']} · relevance {it['relevance']}/10")
+        lines.append(f"**{it['headline']}**  \nFrom: [{it['source']}]({it['source_url']})")
+        lines.append(' '.join(f"<img src=\"{base}{f}\" width=\"180\">" for f in it['files']))
+        if it['caption']:
+            lines.append('```\n' + it['caption'] + '\n```')
+        lines.append('')
+    open(os.path.join(slot_dir, 'REVIEW.md'), 'w', encoding='utf-8').write('\n'.join(lines))
+
+
+if __name__ == '__main__':
+    main()

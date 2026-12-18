@@ -1,0 +1,66 @@
+"""Turn ranked candidates into PLUROPLEX posts and stories with one Gemini call (free tier, no billing).
+
+The model also scores relevance 1-10 for our audience; anything under config.min_relevance is dropped.
+Without GEMINI_API_KEY a plain fallback is used so the pipeline can still be previewed.
+"""
+import json, os, re, time, requests
+
+PROMPT = """You are the editor of PLUROPLEX, an Instagram pop-culture and youth media page (like a Kerala/India-first COMPLEX).
+Audience: 16-30 year olds in Kerala and India who follow Malayalam and Indian cinema, music, hip-hop, streetwear, sport and internet culture.
+Voice: bold, confident, premium, short global English. No clickbait lies, no rumours stated as fact, no politics, no crime or tragedy.
+
+Below are today's candidate stories (headline + source). For EACH candidate decide:
+- relevance 1-10 for this audience RIGHT NOW (10 = everyone in Kerala/India youth is talking about it).
+  Score 1-3 for: business/finance, weather, politics, crime, accidents, local civic news, anything a 20-year-old would scroll past.
+- Then write our own original post. Use ONLY facts stated in the headline (and its "facts" line when given);
+  do not invent numbers, dates, quotes or names. A "Wikipedia" candidate is trending because people are searching it:
+  frame it as "why everyone is talking about X" using only the facts line.
+
+Return JSON: {"items": [ ... one object per candidate, same order ... ]} where each object is:
+{"id": <candidate id>,
+ "relevance": <int>,
+ "tag": "<1-3 word label for the pill, e.g. MOLLYWOOD, IFFK 2026, BOX OFFICE, MARVEL, IPL, PREMIER LEAGUE>",
+ "headline": "<cover headline, max 9 words, punchy, no emoji>",
+ "highlight": "<1-2 words from the headline to colour>",
+ "image_subjects": ["<1-3 exact English Wikipedia article titles of the REAL people (or venue/place) at the centre of the story, most photogenic first. For a film, use its lead actor or director, e.g. 'Robert Downey Jr.', 'Mohanlal'. For a match, the star player.>"],
+ "slide_title": "<title of the info slide, max 6 words>",
+ "bullets": ["<2-4 short factual points restating the headline facts in our words>"],
+ "story_headline": "<max 7 words for the 9:16 story version>",
+ "caption": "<2-4 short lines in our voice, then a question to drive comments, then 'Source: <source>'. Max 600 chars>",
+ "hashtags": ["<6-10 relevant hashtags without #>"]}
+
+Candidates:
+"""
+
+
+def _fallback(c):
+    t = re.sub(r'\s+[-|]\s+[^-|]+$', '', c['title']).strip()
+    return {'id': c['id'], 'relevance': 7, 'tag': c['topic'].split('_')[0].upper(), 'headline': ' '.join(t.split()[:9]),
+            'highlight': '', 'image_subjects': [], 'slide_title': 'The story', 'bullets': [t],
+            'story_headline': ' '.join(t.split()[:7]),
+            'caption': f"{t}\n\nWhat do you think?\n\nSource: {c['source']}", 'hashtags': ['pluroplex', 'popculture']}
+
+
+def write(cands, cfg):
+    for i, c in enumerate(cands): c['id'] = i
+    key = os.environ.get('GEMINI_API_KEY')
+    if not key:
+        print('GEMINI_API_KEY not set: using the plain fallback writer (preview only)')
+        return [_fallback(c) for c in cands]
+    lines = '\n'.join(f"{c['id']}. [{c['topic']}] {c['title']}  (source: {c['source']}"
+                      f"{', also ' + ', '.join(c['other_sources']) if c.get('other_sources') else ''})"
+                      f"{chr(10) + '   facts: ' + c['facts'] if c.get('facts') else ''}" for c in cands)
+    body = {'contents': [{'parts': [{'text': PROMPT + lines}]}],
+            'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.7}}
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg['gemini_model']}:generateContent"
+    for attempt in range(4):   # free tier is sometimes overloaded (503) or briefly rate-limited (429)
+        r = requests.post(url, params={'key': key}, json=body, timeout=180)
+        if r.status_code not in (429, 500, 503): break
+        print(f'Gemini busy ({r.status_code}), retrying in {30 * (attempt + 1)} s')
+        time.sleep(30 * (attempt + 1))
+    if r.status_code != 200:
+        raise SystemExit(f'Gemini error {r.status_code}: {r.text[:400]}')
+    text = r.json()['candidates'][0]['content']['parts'][0]['text']
+    items = json.loads(text)['items']
+    by_id = {c['id']: c for c in cands}
+    return [it for it in items if it.get('id') in by_id]

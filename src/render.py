@@ -1,0 +1,235 @@
+"""PLUROPLEX card renderer: feed covers, text slides, the carousel end slide and stories.
+
+Every card carries the PLUROPLEX logo badge in the bottom-right corner.
+Output is JPEG, because Instagram's publishing API only accepts JPEG images.
+"""
+import io, os, textwrap
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+POST = (1080, 1350)   # 4:5 feed
+STORY = (1080, 1920)  # 9:16 story
+
+# Bundled OFL fonts first (needed on the Linux runner), then local fallbacks.
+_HEAVY = [os.path.join(ROOT, 'fonts', 'heavy.ttf'), 'C:/Windows/Fonts/ariblk.ttf',
+          '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']
+_BOLD = [os.path.join(ROOT, 'fonts', 'bold.ttf'), 'C:/Windows/Fonts/arialbd.ttf',
+         '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']
+_REG = [os.path.join(ROOT, 'fonts', 'regular.ttf'), 'C:/Windows/Fonts/arial.ttf',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+
+
+def _font(paths, size):
+    for p in paths:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default(size)
+
+
+def heavy(s): return _font(_HEAVY, s)
+def bold(s): return _font(_BOLD, s)
+def reg(s): return _font(_REG, s)
+
+
+def _hex(c):
+    c = c.lstrip('#'); return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+class Brand:
+    def __init__(self, cfg):
+        col = cfg.get('colors', {})
+        self.bg = _hex(col.get('bg', '#0A0A0C')); self.text = _hex(col.get('text', '#FFFFFF'))
+        self.accent = _hex(col.get('accent', '#C6FF00')); self.muted = _hex(col.get('muted', '#9A9AA5'))
+        self.handle = cfg.get('handle', '@pluroplex'); self.name = cfg.get('brand', 'PLUROPLEX')
+        self.tagline = cfg.get('tagline', 'Many worlds. One culture.')
+
+
+# ---------- logo ----------
+
+def _wordmark():
+    """The PLUROPLEX condensed-caps wordmark (brand/wordmark.png, made by brand/logo_v4.py)."""
+    global _WORD
+    if '_WORD' not in globals():
+        _WORD = Image.open(os.path.join(ROOT, 'brand', 'wordmark.png')).convert('RGBA')
+    return _WORD
+
+
+def _scaled(img, h):
+    return img.resize((max(1, int(img.width * h / img.height)), h), Image.LANCZOS)
+
+
+def logo_badge(brand, height=64):
+    """Wordmark on a black rounded tag."""
+    m = _scaled(_wordmark(), int(height * 0.42))
+    tile = Image.new('RGBA', (m.width + int(height * 0.6), height), (0, 0, 0, 0))
+    ImageDraw.Draw(tile).rounded_rectangle([0, 0, tile.width - 1, height - 1], radius=int(height * 0.14), fill=(0, 0, 0, 235))
+    tile.alpha_composite(m, ((tile.width - m.width) // 2, (height - m.height) // 2))
+    return tile
+
+
+def stamp_logo(img, brand, margin=36, height=70):
+    badge = logo_badge(brand, height)
+    img.alpha_composite(badge, (img.width - badge.width - margin, img.height - badge.height - margin)) \
+        if img.mode == 'RGBA' else img.paste(badge, (img.width - badge.width - margin, img.height - badge.height - margin), badge)
+    return img
+
+
+# ---------- helpers ----------
+
+def _cover(photo, size):
+    return ImageOps.fit(photo.convert('RGB'), size, Image.LANCZOS, centering=(0.5, 0.35))
+
+
+def _gradient(size, start_frac, color, max_alpha=245):
+    w, h = size
+    g = Image.new('L', (1, h), 0)
+    s = int(h * start_frac)
+    for y in range(s, h):
+        t = (y - s) / max(1, h - s)
+        g.putpixel((0, y), int(max_alpha * min(1, t * 1.35)))
+    g = g.resize((w, h))
+    layer = Image.new('RGBA', size, color + (0,)); layer.putalpha(g)
+    return layer
+
+
+def _typo_background(size, brand, word):
+    """Used when there is no free-to-use photo: dark field with a huge faded keyword."""
+    im = Image.new('RGBA', size, brand.bg + (255,))
+    layer = Image.new('RGBA', size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    word = (word or brand.name).upper()[:14]
+    f = heavy(10)
+    for s in range(520, 60, -10):
+        f = heavy(s)
+        if f.getlength(word) < size[0] * 1.6: break
+    for i, y in enumerate(range(-80, size[1], int(f.size * 1.05))):
+        d.text((-120 + (i % 2) * 160, y), word, font=f, fill=(255, 255, 255, 22))
+    im.alpha_composite(layer)
+    ImageDraw.Draw(im).rectangle([0, 0, size[0], 14], fill=brand.accent + (255,))
+    return im
+
+
+def _wrap_lines(text, font, max_w):
+    words, lines, cur = text.split(), [], ''
+    for w in words:
+        t = (cur + ' ' + w).strip()
+        if font.getlength(t) <= max_w: cur = t
+        else:
+            if cur: lines.append(cur)
+            cur = w
+    if cur: lines.append(cur)
+    return lines
+
+
+def _fit_headline(text, max_w, max_h, start=118, min_size=54):
+    for s in range(start, min_size - 1, -4):
+        f = heavy(s); lines = _wrap_lines(text, f, max_w)
+        if len(lines) * s * 1.08 <= max_h: return f, lines
+    f = heavy(min_size); return f, _wrap_lines(text, f, max_w)
+
+
+def _draw_headline(d, x, y, lines, f, brand, highlight):
+    hl = {w.strip('.,!?:;\'"').upper() for w in (highlight or '').split()}
+    lh = int(f.size * 1.08)
+    for i, line in enumerate(lines):
+        cx = x
+        for j, word in enumerate(line.split()):
+            col = brand.accent if word.strip('.,!?:;\'"').upper() in hl else brand.text
+            d.text((cx, y + i * lh), word, font=f, fill=col)
+            cx += f.getlength(word + ' ')
+    return y + len(lines) * lh
+
+
+def _pill(d, x, y, text, brand, size=34):
+    f = heavy(size); w = f.getlength(text)
+    pad = int(size * 0.5)
+    d.rectangle([x, y, x + w + pad * 2, y + size + pad], fill=brand.accent)
+    d.text((x + pad, y + pad * 0.45), text, font=f, fill=brand.bg)
+    return y + size + pad
+
+
+def _credit(d, x, y, text, brand, size=24, max_w=700):
+    if not text: return
+    f = reg(size)
+    while f.getlength(text) > max_w and len(text) > 10: text = text[:-2]
+    d.text((x, y), text, font=f, fill=brand.muted)
+
+
+def save_jpeg(img, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    img.convert('RGB').save(path, 'JPEG', quality=92, optimize=True, progressive=True)
+    return path
+
+
+# ---------- cards ----------
+
+def cover(brand, headline, tag, highlight='', photo=None, credit='', size=POST, keyword=''):
+    """Feed cover / story: photo (or typographic field), gradient, tag pill, headline, credit, logo."""
+    w, h = size
+    im = _cover(photo, size).convert('RGBA') if photo else _typo_background(size, brand, keyword or tag)
+    im.alpha_composite(_gradient(size, 0.30 if photo else 0.45, brand.bg))
+    d = ImageDraw.Draw(im)
+    side = 64
+    story = h > 1500
+    max_h = int(h * (0.30 if story else 0.33))
+    f, lines = _fit_headline(headline.upper(), w - side * 2, max_h)
+    block_h = len(lines) * int(f.size * 1.08)
+    bottom = h - (330 if story else 150)
+    y0 = bottom - block_h
+    _pill(d, side, y0 - 84, tag.upper(), brand)
+    _draw_headline(d, side, y0, lines, f, brand, highlight)
+    _credit(d, side, h - (230 if story else 70) + (0 if story else 6), credit, brand, max_w=w - side * 2 - 220)
+    stamp_logo(im, brand, margin=side - 28 if not story else side, height=72)
+    return im
+
+
+def text_slide(brand, title, bullets, idx=None, total=None):
+    """Carousel inside slide: our own summary points on the brand background."""
+    w, h = POST
+    im = Image.new('RGBA', POST, brand.bg + (255,))
+    d = ImageDraw.Draw(im)
+    side = 72
+    d.rectangle([0, 0, w, 14], fill=brand.accent)
+    y = 150
+    tf = heavy(66)
+    for line in _wrap_lines(title.upper(), tf, w - side * 2):
+        d.text((side, y), line, font=tf, fill=brand.accent); y += 76
+    y += 60
+    bf = bold(50)
+    for b in bullets[:5]:
+        lines = _wrap_lines(b, bf, w - side * 2 - 50)
+        d.rectangle([side, y + 20, side + 18, y + 38], fill=brand.accent)
+        for ln in lines:
+            d.text((side + 50, y), ln, font=bf, fill=brand.text); y += 64
+        y += 40
+        if y > h - 220: break
+    if idx and total:
+        d.text((side, h - 100), f'{idx}/{total}', font=bold(28), fill=brand.muted)
+    stamp_logo(im, brand, margin=36, height=72)
+    return im
+
+
+def end_slide(brand, size=POST):
+    """Last carousel slide: the PLUROPLEX sign-off (wordmark, tagline, follow)."""
+    w, h = size
+    im = Image.new('RGBA', size, brand.bg + (255,))
+    d = ImageDraw.Draw(im)
+    m = _wordmark(); m = _scaled(m, int(m.height * (w * 0.74) / m.width))
+    y = int(h * 0.36)
+    im.alpha_composite(m, ((w - m.width) // 2, y))
+    y += m.height + 60
+    tf = bold(44); tg = brand.tagline
+    d.text(((w - tf.getlength(tg)) / 2, y), tg, font=tf, fill=brand.muted)
+    bf = heavy(40); label = f'FOLLOW {brand.handle.upper()}'
+    bw = bf.getlength(label) + 90; bx = (w - bw) / 2; by = h - 230
+    d.rounded_rectangle([bx, by, bx + bw, by + 96], radius=48, outline=brand.text, width=4)
+    d.text((bx + 45, by + 22), label, font=bf, fill=brand.text)
+    return im
+
+
+def load_photo(data):
+    if not data: return None
+    try:
+        return Image.open(io.BytesIO(data))
+    except Exception:
+        return None
