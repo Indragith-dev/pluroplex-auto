@@ -22,12 +22,15 @@ Return JSON: {"items": [ ... one object per candidate, same order ... ]} where e
  "tag": "<1-3 word label for the pill, e.g. MOLLYWOOD, IFFK 2026, BOX OFFICE, MARVEL, IPL, PREMIER LEAGUE>",
  "headline": "<cover headline, max 9 words, punchy, no emoji>",
  "highlight": "<1-2 words from the headline to colour>",
- "image_subjects": ["<1-3 exact English Wikipedia article titles of the REAL people (or venue/place) at the centre of the story, most photogenic first. For a film, use its lead actor or director, e.g. 'Robert Downey Jr.', 'Mohanlal'. For a match, the star player.>"],
+ "subject_kind": "<person | place | thing: what the photo should show>",
+ "image_subjects": ["<1-3 exact English Wikipedia article titles of the REAL people (or venue/place) at the centre of the story, most photogenic first. Use the exact article title including any disambiguation, e.g. 'Chris Evans (actor)', 'Robert Downey Jr.', 'Mohanlal'. For a film, use its lead actor or director, never the film itself (posters are copyrighted). For a match, the star player. For a company or app, its founder or a star linked to the story.>"],
  "slide_title": "<title of the info slide, max 6 words>",
  "bullets": ["<2-4 short factual points restating the headline facts in our words>"],
  "story_headline": "<max 7 words for the 9:16 story version>",
- "caption": "<2-4 short lines in our voice, then a question to drive comments, then 'Source: <source>'. Max 600 chars>",
- "hashtags": ["<6-10 relevant hashtags without #>"]}
+ "keywords": ["<3-5 phrases people actually type into Instagram search for this story, most searched first, e.g. 'Avengers Doomsday', 'Chris Evans', 'Malayalam movies', 'IFFK 2026'>"],
+ "caption": "<FIRST line: a hook that naturally contains the top keyword (Instagram search reads the caption). Then 1-3 short lines in our voice using the other keywords naturally, then a question to drive comments, then 'Source: <source>'. Put each of these on its own line (use \n), with a blank line before the question. No hashtags here. Max 600 chars>",
+ "hashtags": ["<exactly 3-5 specific hashtags without # (Instagram allows at most 5): the story's subject, the scene, our niche. No generic ones like 'love' or 'instagood'>"],
+ "alt_text": "<one plain sentence describing the photo and the story for screen readers and search, using the top keyword, max 200 chars>"}
 
 Candidates:
 """
@@ -38,7 +41,8 @@ def _fallback(c):
     return {'id': c['id'], 'relevance': 7, 'tag': c['topic'].split('_')[0].upper(), 'headline': ' '.join(t.split()[:9]),
             'highlight': '', 'image_subjects': [], 'slide_title': 'The story', 'bullets': [t],
             'story_headline': ' '.join(t.split()[:7]),
-            'caption': f"{t}\n\nWhat do you think?\n\nSource: {c['source']}", 'hashtags': ['pluroplex', 'popculture']}
+            'caption': f"{t}\n\nWhat do you think?\n\nSource: {c['source']}", 'hashtags': ['pluroplex', 'popculture'],
+            'keywords': [], 'alt_text': t[:200], 'subject_kind': 'person'}
 
 
 def write(cands, cfg):

@@ -76,8 +76,49 @@ def stamp_logo(img, brand, margin=36, height=70):
 
 # ---------- helpers ----------
 
+def faces(photo):
+    """Face boxes (x, y, w, h), largest first. Uses OpenCV's bundled face model (free, offline)."""
+    try:
+        import cv2, numpy as np
+    except ImportError:
+        return []
+    g = cv2.cvtColor(np.array(photo.convert('RGB')), cv2.COLOR_RGB2GRAY)
+    g = cv2.equalizeHist(g)
+    mn = max(40, min(g.shape) // 14)
+    for model in ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml'):   # front, then side-on
+        det = cv2.CascadeClassifier(cv2.data.haarcascades + model)
+        found = det.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6, minSize=(mn, mn))
+        if len(found): return sorted((tuple(int(v) for v in f) for f in found), key=lambda f: -f[2] * f[3])
+    return []
+
+
+def main_face(photo):
+    """The one clear subject: a face big enough to read and clearly bigger than any other face; else None."""
+    fs = faces(photo)
+    if not fs: return None
+    big = fs[0]
+    if big[2] < min(photo.size) * 0.12: return None                    # tiny face in a crowd or wide shot
+    if len(fs) > 1 and fs[1][2] * fs[1][3] > big[2] * big[3] * 0.55: return None   # group shot: who is it?
+    return big
+
+
+def person_photo_ok(photo):
+    """Usable for a people story: one clear face, or a tall portrait crop with no competing faces."""
+    if main_face(photo): return True
+    return not faces(photo) and photo.height >= photo.width * 1.15
+
+
 def _cover(photo, size):
-    return ImageOps.fit(photo.convert('RGB'), size, Image.LANCZOS, centering=(0.5, 0.35))
+    """Crop to the card, keeping the main face in frame (eyes about a third of the way down)."""
+    f = main_face(photo)
+    if not f:
+        return ImageOps.fit(photo.convert('RGB'), size, Image.LANCZOS, centering=(0.5, 0.35))
+    W, H = photo.size; tw, th = size
+    s = max(tw / W, th / H)
+    cw, ch = tw / s, th / s                               # crop box in photo pixels
+    cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2
+    x0 = min(max(0, cx - cw / 2), W - cw); y0 = min(max(0, cy - ch * 0.32), H - ch)
+    return photo.convert('RGB').crop((int(x0), int(y0), int(x0 + cw), int(y0 + ch))).resize(size, Image.LANCZOS)
 
 
 def _gradient(size, start_frac, color, max_alpha=245):
@@ -150,8 +191,12 @@ def _pill(d, x, y, text, brand, size=34):
 
 def _credit(d, x, y, text, brand, size=24, max_w=700):
     if not text: return
+    if reg(size).getlength(text) > max_w: text = text.replace(' via Wikimedia Commons', '')   # full credit stays in the caption
+    while size > 18 and reg(size).getlength(text) > max_w: size -= 1
     f = reg(size)
-    while f.getlength(text) > max_w and len(text) > 10: text = text[:-2]
+    if f.getlength(text) > max_w:
+        while f.getlength(text + '...') > max_w and len(text) > 10: text = text[:-1]
+        text += '...'
     d.text((x, y), text, font=f, fill=brand.muted)
 
 

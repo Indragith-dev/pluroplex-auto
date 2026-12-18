@@ -73,39 +73,49 @@ def from_press(words):
 
 
 def from_wikipedia(title, min_width=700):
+    """Lead photo of the article; if the title is ambiguous (e.g. 'Chris Evans'), the top search results' photos."""
     try:
         js = _get_json(WIKI, {'action': 'query', 'format': 'json', 'titles': title, 'prop': 'pageimages',
                               'piprop': 'name', 'redirects': 1})
         name = next(iter(js.get('query', {}).get('pages', {}).values()), {}).get('pageimage')
+        if not name:
+            js = _get_json(WIKI, {'action': 'query', 'format': 'json', 'generator': 'search', 'gsrsearch': title,
+                                  'gsrlimit': 3, 'prop': 'pageimages', 'piprop': 'name'})
+            pages = sorted(js.get('query', {}).get('pages', {}).values(), key=lambda p: p.get('index', 99))
+            name = next((p['pageimage'] for p in pages if p.get('pageimage')), None)
         return _commons_file(name, min_width) if name else None
     except Exception as e:
         print('wiki image failed:', title, e); return None
 
 
-def search_commons(query, min_width=900):
+def search_commons(query, min_width=900, ok=None, exclude=()):
     try:
         pages = _get_json(COMMONS, {'action': 'query', 'format': 'json', 'generator': 'search',
-                                    'gsrsearch': f'{query} filetype:bitmap', 'gsrnamespace': 6, 'gsrlimit': 8}
+                                    'gsrsearch': f'{query} filetype:bitmap', 'gsrnamespace': 6, 'gsrlimit': 10}
                           ).get('query', {}).get('pages', {})
     except Exception as e:
         print('commons search failed:', e); return None
-    for pg in sorted(pages.values(), key=lambda x: x.get('index', 99))[:4]:
+    for pg in sorted(pages.values(), key=lambda x: x.get('index', 99))[:6]:
         try:
             got = _commons_file(pg['title'].split(':', 1)[1], min_width)
         except Exception as e:
             print('commons file failed:', e); got = None
-        if got: return got
+        if got and got.get('page') not in exclude and (ok is None or ok(got)): return got
     return None
 
 
-def find(subjects, headline='', exclude=()):
-    """subjects: Wikipedia titles of the real people/places in the story, most important first."""
+def find(subjects, headline='', exclude=(), ok=None):
+    """subjects: Wikipedia titles of the real people/places in the story, most important first.
+    ok(hit) -> bool lets the caller reject a photo (e.g. no clear face); the search then keeps going.
+    Press stills you dropped in press/ are always trusted."""
     subjects = [s for s in (subjects or []) if s]
-    tries = [lambda: from_press(subjects + [headline])] + [lambda s=s: from_wikipedia(s) for s in subjects]         + [lambda s=s: search_commons(s) for s in subjects[:2]]
+    press = from_press(subjects + [headline])
+    if press and press.get('page') not in exclude: return press
+    tries = [lambda s=s: from_wikipedia(s) for s in subjects] +             [lambda s=s: search_commons(s, ok=ok, exclude=exclude) for s in subjects[:2]]
     for t in tries:
         try:
             hit = t()
         except Exception as e:
             print('photo lookup failed:', e); hit = None
-        if hit and hit.get('page') not in exclude: return hit   # never the same photo twice in a slot
+        if hit and hit.get('page') not in exclude and (ok is None or ok(hit)): return hit   # never the same photo twice
     return None

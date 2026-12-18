@@ -36,12 +36,14 @@ def wait_ready(base, cid, tries=20):
 def publish_item(cfg, it, raw_base):
     base = graph(cfg); uid = os.environ['IG_USER_ID']
     urls = [raw_base + f for f in it['files']]
+    alt = {'alt_text': it['alt_text']} if it.get('alt_text') else {}
     if it['kind'] == 'story':
         cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], media_type='STORIES')['id']
     elif len(urls) == 1:
-        cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], caption=it['caption'])['id']
-    else:
-        kids = [call('POST', f'{base}/{uid}/media', image_url=u, is_carousel_item='true')['id'] for u in urls]
+        cid = call('POST', f'{base}/{uid}/media', image_url=urls[0], caption=it['caption'], **alt)['id']
+    else:   # alt text on the cover image; Instagram search and screen readers use it
+        kids = [call('POST', f'{base}/{uid}/media', image_url=u, is_carousel_item='true', **(alt if i == 0 else {}))['id']
+                for i, u in enumerate(urls)]
         for k in kids: wait_ready(base, k)
         cid = call('POST', f'{base}/{uid}/media', media_type='CAROUSEL', children=','.join(kids), caption=it['caption'])['id']
     wait_ready(base, cid)

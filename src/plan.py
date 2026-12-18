@@ -80,11 +80,15 @@ def main():
     def has_photo(c, w):
         """A story only goes out with a real photo; otherwise it is dropped and the next one is tried."""
         if c['id'] not in photos:
-            p = images.find(w.get('image_subjects') or [], w['headline'], used_photos)
+            def clear_face(hit):   # people stories need the person clearly in frame, not a crowd or a wide stage shot
+                img = render.load_photo(hit['data'])
+                return bool(img) and render.person_photo_ok(img)
+            p = images.find(w.get('image_subjects') or [], w['headline'], used_photos,
+                            ok=None if w.get('subject_kind') == 'place' else clear_face)
             pic = render.load_photo(p['data']) if p else None
             photos[c['id']] = (p, pic) if pic else None
             if pic: used_photos.add(p['page'])
-            else: no_photo.append(w['headline'])
+            else: no_photo.append(f"{w['headline']} (tried {w.get('image_subjects')})")
         return photos[c['id']] is not None
 
     def take(kind, want):
@@ -101,6 +105,9 @@ def main():
         return chosen
 
     posts, stories = take('posts', want_p), take('stories', want_s)
+    for cw in posts:   # short on stories? a story version of this slot's posts (same photo, 9:16) fills the gap
+        if len(stories) >= sum(want_s.values()): break
+        if cw not in stories: stories.append(cw)
     if no_photo: print('dropped (no usable photo):', '; '.join(no_photo))
     spread = cfg['spread_minutes']
     for kind, group in (('post', posts), ('story', stories)):
@@ -120,8 +127,11 @@ def main():
                     files.append(render.save_jpeg(render.text_slide(brand, w.get('slide_title', ''), w['bullets'], 2, 3),
                                                   os.path.join(slot_dir, f'{stem}_2.jpg')))
                 files.append(render.save_jpeg(render.end_slide(brand), os.path.join(slot_dir, f'{stem}_end.jpg')))
-                tags = ' '.join('#' + h.lstrip('#').replace(' ', '') for h in w.get('hashtags', [])[:10])
-                caption = f"{w['caption'].strip()}\n\n{tags}"
+                tags = ' '.join('#' + h.lstrip('#').replace(' ', '') for h in w.get('hashtags', [])[:5])   # Instagram caps posts at 5
+                cap = w['caption'].strip()
+                kw = [k for k in w.get('keywords', []) if k and k.lower() not in cap.lower()]
+                if kw: cap += '\n\n' + ' · '.join(kw[:3])   # search keywords the caption didn't already use
+                caption = f"{cap}\n\n{tags}"
                 if credit: caption += f"\n\n{credit}"
             else:
                 st = render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
@@ -130,7 +140,8 @@ def main():
                 caption = ''
             items.append({'kind': kind, 'topic': c['topic'], 'title': c['title'], 'source': c['source'],
                           'source_url': c['url'], 'relevance': w['relevance'], 'score': c['score'],
-                          'headline': w['headline'], 'caption': caption,
+                          'headline': w['headline'], 'caption': caption, 'keywords': w.get('keywords', []),
+                          'alt_text': (w.get('alt_text') or w['headline'])[:500] if kind == 'post' else '',
                           'files': [os.path.relpath(f, ROOT).replace('\\', '/') for f in files],
                           'scheduled_utc': when.strftime('%Y-%m-%dT%H:%M:%SZ'), 'status': 'queued'})
 
@@ -156,6 +167,10 @@ def write_review(man, slot_dir):
         lines.append(f"### {it['kind'].upper()} at {t} IST · {it['topic']} · relevance {it['relevance']}/10")
         lines.append(f"**{it['headline']}**  \nFrom: [{it['source']}]({it['source_url']})")
         lines.append(' '.join(f"<img src=\"{base}{f}\" width=\"180\">" for f in it['files']))
+        if it.get('keywords'):
+            lines.append('Search keywords: ' + ', '.join(it['keywords']))
+        if it.get('alt_text'):
+            lines.append('Alt text: ' + it['alt_text'])
         if it['caption']:
             lines.append('```\n' + it['caption'] + '\n```')
         lines.append('')
