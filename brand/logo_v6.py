@@ -103,3 +103,37 @@ if __name__ == '__main__':
     for i, t in enumerate(tiles): sheet.alpha_composite(t, (0, i * 400))
     sheet.convert('RGB').save(os.path.join(OUT, 'logo_v6_options.jpg'), quality=90)
     print('ok')
+
+
+# ---- stacked: PLURO over PLEX, same width, same crack network ----
+def base_stack(h=300, gap=0.10):
+    f = ImageFont.truetype('C:/Windows/Fonts/impact.ttf', h * SS)
+    rows = []
+    for word in ('PLURO', 'PLEX'):
+        m = Image.new('L', (int(f.getlength(word)) + h * SS, h * SS * 2), 0)
+        ImageDraw.Draw(m).text((h * SS // 2, h * SS), word, font=f, fill=255, anchor='ls')
+        rows.append(m.crop(m.getbbox()))
+    W = max(r.width for r in rows)
+    rows = [r.resize((W, int(r.height * W / r.width)), Image.LANCZOS) for r in rows]   # PLEX stretched to PLURO's width
+    g = int(rows[0].height * gap)
+    out = Image.new('L', (W, rows[0].height + g + rows[1].height), 0)
+    out.paste(rows[0], (0, 0)); out.paste(rows[1], (0, rows[0].height + g))
+    return out
+
+
+def make_stack(level='medium', out_h=600, fg=W, seed=11):
+    m = base_stack()
+    unit = m.height / 2.2   # crack cells sized to one line of letters, like the one-line logo
+    for i, (cell, lw, drop) in enumerate(NET[level]):
+        cut = network((m.width, int(unit)), cell, lw, drop, seed + i)   # same crack scale as the one-line logo
+        full = Image.new('L', m.size, 0)
+        for y in range(0, m.height, cut.height): full.paste(cut, (0, y))
+        m = ImageChops.subtract(m, full)
+    im = Image.new('RGBA', m.size, fg[:3] + (0,)); im.putalpha(m)
+    return im.resize((int(m.width * out_h / m.height), out_h), Image.LANCZOS)
+
+
+def profile_stack(level='medium', n=1080):
+    im = Image.new('RGBA', (n, n), K); m = make_stack(level, 700)
+    s = min(n * 0.60 / m.width, n * 0.56 / m.height); m = m.resize((int(m.width * s), int(m.height * s)), Image.LANCZOS)
+    im.alpha_composite(m, ((n - m.width) // 2, (n - m.height) // 2)); return im

@@ -47,11 +47,19 @@ class Brand:
 # ---------- logo ----------
 
 def _wordmark():
-    """The PLUROPLEX condensed-caps wordmark (brand/wordmark.png, made by brand/logo_v4.py)."""
+    """One-line cracked PLUROPLEX wordmark for the small badge (brand/wordmark.png, made by brand/logo_v6.py)."""
     global _WORD
     if '_WORD' not in globals():
         _WORD = Image.open(os.path.join(ROOT, 'brand', 'wordmark.png')).convert('RGBA')
     return _WORD
+
+
+def _stack():
+    """Stacked PLURO / PLEX cracked logo (brand/stack.png, made by brand/logo_v6.py)."""
+    global _STACK
+    if '_STACK' not in globals():
+        _STACK = Image.open(os.path.join(ROOT, 'brand', 'stack.png')).convert('RGBA')
+    return _STACK
 
 
 def _scaled(img, h):
@@ -259,8 +267,8 @@ def end_slide(brand, size=POST):
     w, h = size
     im = Image.new('RGBA', size, brand.bg + (255,))
     d = ImageDraw.Draw(im)
-    m = _wordmark(); m = _scaled(m, int(m.height * (w * 0.74) / m.width))
-    y = int(h * 0.36)
+    m = _stack(); m = _scaled(m, int(h * 0.30))
+    y = int(h * 0.27)
     im.alpha_composite(m, ((w - m.width) // 2, y))
     y += m.height + 60
     tf = bold(44); tg = brand.tagline
