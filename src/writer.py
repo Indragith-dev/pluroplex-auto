@@ -47,33 +47,38 @@ def write(cands, cfg):
     if not key:
         print('GEMINI_API_KEY not set: using the plain fallback writer (preview only)')
         return [_fallback(c) for c in cands]
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg['gemini_model']}:generateContent"
+    models = cfg.get('gemini_models') or [cfg['gemini_model']]
     out, size = [], int(cfg.get('gemini_batch', 6))
     for i in range(0, len(cands), size):   # small batches: one huge call can run past the timeout
-        out += _call(cands[i:i + size], url, key)
+        if i: time.sleep(int(cfg.get('gemini_pause', 8)))   # stay under the free per-minute limit
+        for m in models:   # first model busy or rate-limited -> try the next free model
+            got = _call(cands[i:i + size], f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent", key)
+            if got is not None:
+                out += got; break
     if not out:
         raise SystemExit('Gemini wrote nothing for this slot (all batches failed)')
     return out
 
 
 def _call(batch, url, key):
+    """Returns the items, or None if this model could not answer (so the caller tries the next model)."""
     lines = '\n'.join(f"{c['id']}. [{c['topic']}] {c['title']}  (source: {c['source']}"
                       f"{', also ' + ', '.join(c['other_sources']) if c.get('other_sources') else ''})"
                       f"{chr(10) + '   facts: ' + c['facts'] if c.get('facts') else ''}" for c in batch)
     body = {'contents': [{'parts': [{'text': PROMPT + lines}]}],
             'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.7}}
     r = None
-    for attempt in range(5):   # free tier is sometimes slow (timeout), overloaded (503) or rate-limited (429)
+    for attempt in range(3):   # free tier is sometimes slow (timeout), overloaded (503) or rate-limited (429)
         try:
-            r = requests.post(url, params={'key': key}, json=body, timeout=150)
+            r = requests.post(url, params={'key': key}, json=body, timeout=120)
             if r.status_code not in (429, 500, 503): break
-            print(f'Gemini busy ({r.status_code}), retrying in {30 * (attempt + 1)} s')
+            print(f'Gemini busy ({r.status_code}), retrying')
         except requests.exceptions.RequestException as e:
-            print(f'Gemini timeout/network error ({type(e).__name__}), retrying in {30 * (attempt + 1)} s')
-        time.sleep(30 * (attempt + 1))
+            print(f'Gemini timeout/network error ({type(e).__name__}), retrying')
+        if attempt < 2: time.sleep(20 * (attempt + 1))
     if r is None or r.status_code != 200:
-        print(f"Gemini failed for this batch ({r.status_code if r is not None else 'no response'}); skipping it")
-        return []
+        print(f"{url.split('/models/')[1].split(':')[0]} failed for this batch ({r.status_code if r is not None else 'no response'})")
+        return None
     try:
         items = json.loads(r.json()['candidates'][0]['content']['parts'][0]['text'])['items']
     except (KeyError, IndexError, ValueError) as e:
