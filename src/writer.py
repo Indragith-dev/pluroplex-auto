@@ -47,20 +47,37 @@ def write(cands, cfg):
     if not key:
         print('GEMINI_API_KEY not set: using the plain fallback writer (preview only)')
         return [_fallback(c) for c in cands]
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg['gemini_model']}:generateContent"
+    out, size = [], int(cfg.get('gemini_batch', 6))
+    for i in range(0, len(cands), size):   # small batches: one huge call can run past the timeout
+        out += _call(cands[i:i + size], url, key)
+    if not out:
+        raise SystemExit('Gemini wrote nothing for this slot (all batches failed)')
+    return out
+
+
+def _call(batch, url, key):
     lines = '\n'.join(f"{c['id']}. [{c['topic']}] {c['title']}  (source: {c['source']}"
                       f"{', also ' + ', '.join(c['other_sources']) if c.get('other_sources') else ''})"
-                      f"{chr(10) + '   facts: ' + c['facts'] if c.get('facts') else ''}" for c in cands)
+                      f"{chr(10) + '   facts: ' + c['facts'] if c.get('facts') else ''}" for c in batch)
     body = {'contents': [{'parts': [{'text': PROMPT + lines}]}],
             'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.7}}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg['gemini_model']}:generateContent"
-    for attempt in range(4):   # free tier is sometimes overloaded (503) or briefly rate-limited (429)
-        r = requests.post(url, params={'key': key}, json=body, timeout=180)
-        if r.status_code not in (429, 500, 503): break
-        print(f'Gemini busy ({r.status_code}), retrying in {30 * (attempt + 1)} s')
+    r = None
+    for attempt in range(5):   # free tier is sometimes slow (timeout), overloaded (503) or rate-limited (429)
+        try:
+            r = requests.post(url, params={'key': key}, json=body, timeout=150)
+            if r.status_code not in (429, 500, 503): break
+            print(f'Gemini busy ({r.status_code}), retrying in {30 * (attempt + 1)} s')
+        except requests.exceptions.RequestException as e:
+            print(f'Gemini timeout/network error ({type(e).__name__}), retrying in {30 * (attempt + 1)} s')
         time.sleep(30 * (attempt + 1))
-    if r.status_code != 200:
-        raise SystemExit(f'Gemini error {r.status_code}: {r.text[:400]}')
-    text = r.json()['candidates'][0]['content']['parts'][0]['text']
-    items = json.loads(text)['items']
-    by_id = {c['id']: c for c in cands}
-    return [it for it in items if it.get('id') in by_id]
+    if r is None or r.status_code != 200:
+        print(f"Gemini failed for this batch ({r.status_code if r is not None else 'no response'}); skipping it")
+        return []
+    try:
+        items = json.loads(r.json()['candidates'][0]['content']['parts'][0]['text'])['items']
+    except (KeyError, IndexError, ValueError) as e:
+        print(f'Gemini returned unreadable JSON ({e}); skipping this batch')
+        return []
+    ids = {c['id'] for c in batch}
+    return [it for it in items if it.get('id') in ids]

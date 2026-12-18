@@ -198,5 +198,6 @@
     "bet ",
     "casino",
     "darts"
-  ]
+  ],
+  "gemini_batch": 4
 }
