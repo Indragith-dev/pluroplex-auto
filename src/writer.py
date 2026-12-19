@@ -3,7 +3,7 @@
 The model also scores relevance 1-10 for our audience; anything under config.min_relevance is dropped.
 Without GEMINI_API_KEY a plain fallback is used so the pipeline can still be previewed.
 """
-import json, os, re, time, requests
+import datetime as dt, json, os, re, time, requests
 
 PROMPT = """You are the editor of PLUROPLEX, an Instagram pop-culture and youth media page (like a Kerala/India-first COMPLEX).
 Audience: 16-30 year olds in Kerala and India who follow Malayalam and Indian cinema, music, hip-hop, streetwear, sport and internet culture.
@@ -19,12 +19,13 @@ Below are today's candidate stories (headline + source). Some headlines are in M
 Return JSON: {"items": [ ... one object per candidate, same order ... ]} where each object is:
 {"id": <candidate id>,
  "relevance": <int>,
- "tag": "<1-3 word label for the pill, e.g. MOLLYWOOD, IFFK 2026, BOX OFFICE, MARVEL, IPL, PREMIER LEAGUE>",
+ "tag": "<1-3 word label for the pill, e.g. MOLLYWOOD, IFFK 2026, BOX OFFICE, MARVEL, IPL, PREMIER LEAGUE. It must fit THIS story only: never name a franchise, studio or league the story is not about (Dune is SCI-FI, not Marvel)>",
  "headline": "<cover headline, max 9 words, punchy, no emoji>",
  "highlight": "<1-2 words from the headline to colour>",
  "topic": "<kerala_india (Kerala, Malayalam or other Indian cinema, music, celebrities, culture) | global (international pop culture) | sports (any sport, including Indian cricket)>",
  "subject_kind":"<person | place | thing: what the photo should show>",
  "image_subjects": ["<1-3 exact English Wikipedia article titles of the REAL people (or venue/place) at the centre of the story, most photogenic first. Use the exact article title including any disambiguation, e.g. 'Chris Evans (actor)', 'Robert Downey Jr.', 'Mohanlal'. For a film, use its lead actor or director, never the film itself (posters are copyrighted). For a match, the star player. For a company or app, its founder or a star linked to the story.>"],
+ "inset_subjects": ["<0-2 short Wikimedia Commons search phrases for a SECOND real photo shown small in the corner, adding context to the main one: the character or role they are famous for as a costume/cosplay/exhibit photo (e.g. 'Iron Man suit exhibit', 'Iron Man cosplay'), the co-star or rival in the story (exact article title, e.g. 'Zendaya'), or the stadium/venue. Must be different from image_subjects. Never a film poster, still or logo. Empty list if nothing fits.>"],
  "slide_title": "<title of the info slide, max 6 words>",
  "bullets": ["<2-4 short factual points restating the headline facts in our words>"],
  "story_headline": "<max 7 words for the 9:16 story version>",
@@ -43,7 +44,7 @@ def _fallback(c):
             'highlight': '', 'image_subjects': [], 'slide_title': 'The story', 'bullets': [t],
             'story_headline': ' '.join(t.split()[:7]),
             'caption': f"{t}\n\nWhat do you think?\n\nSource: {c['source']}", 'hashtags': ['pluroplex', 'popculture'],
-            'keywords': [], 'alt_text': t[:200], 'subject_kind': 'person'}
+            'keywords': [], 'alt_text': t[:200], 'subject_kind': 'person', 'inset_subjects': []}
 
 
 def write(cands, cfg):
@@ -70,7 +71,10 @@ def _call(batch, url, key):
     lines = '\n'.join(f"{c['id']}. [{c['topic']}] {c['title']}  (source: {c['source']}"
                       f"{', also ' + ', '.join(c['other_sources']) if c.get('other_sources') else ''})"
                       f"{chr(10) + '   facts: ' + c['facts'] if c.get('facts') else ''}" for c in batch)
-    body = {'contents': [{'parts': [{'text': PROMPT + lines}]}],
+    today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime('%d %B %Y')
+    when = (f"Today is {today}. Background facts may be old: never call something upcoming, 'arriving' or "
+            "'set for' a date that has already passed; if a film is already out, say so (in cinemas now, opening weekend)." + chr(10))
+    body = {'contents': [{'parts': [{'text': PROMPT + when + lines}]}],
             'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.7}}
     r = None
     for attempt in range(3):   # free tier is sometimes slow (timeout), overloaded (503) or rate-limited (429)

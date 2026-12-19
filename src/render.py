@@ -216,11 +216,38 @@ def save_jpeg(img, path):
 
 # ---------- cards ----------
 
-def cover(brand, headline, tag, highlight='', photo=None, credit='', size=POST, keyword=''):
-    """Feed cover / story: photo (or typographic field), gradient, tag pill, headline, credit, logo."""
+def _inset(im, photo, brand, story):
+    """Small second photo in the top-right corner: rounded, accent border, soft shadow."""
+    w, h = im.size
+    side = 300 if not story else 330
+    m, top = 44, (44 if not story else 200)          # stories keep clear of Instagram's top bar
+    f = main_face(photo)
+    if f:   # centre on the face
+        cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2; W, H = photo.size
+        half = min(W, H, max(f[2], f[3]) * 2.6) / 2
+        x0 = min(max(0, cx - half), W - 2 * half); y0 = min(max(0, cy - half * 0.9), H - 2 * half)
+        sq = photo.convert('RGB').crop((int(x0), int(y0), int(x0 + 2 * half), int(y0 + 2 * half)))
+    else:
+        sq = ImageOps.fit(photo.convert('RGB'), (side, side), Image.LANCZOS, centering=(0.5, 0.4))
+    sq = sq.resize((side, side), Image.LANCZOS)
+    r, bw = 28, 7
+    mask = Image.new('L', (side, side), 0); ImageDraw.Draw(mask).rounded_rectangle((0, 0, side - 1, side - 1), r, fill=255)
+    x, y = w - m - side, top
+    sh = Image.new('RGBA', im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((x - bw + 6, y - bw + 10, x + side + bw + 6, y + side + bw + 10), r + bw, fill=(0, 0, 0, 150))
+    im.alpha_composite(sh.filter(ImageFilter.GaussianBlur(14)))
+    ImageDraw.Draw(im).rounded_rectangle((x - bw, y - bw, x + side + bw - 1, y + side + bw - 1), r + bw, fill=brand.accent + (255,))
+    im.paste(sq, (x, y), mask)
+
+
+def cover(brand, headline, tag, highlight='', photo=None, credit='', size=POST, keyword='', inset=None):
+    """Feed cover / story: photo (or typographic field), gradient, tag pill, headline, credit, logo.
+    inset: optional second photo shown small in the top-right corner."""
     w, h = size
     im = _cover(photo, size).convert('RGBA') if photo else _typo_background(size, brand, keyword or tag)
     im.alpha_composite(_gradient(size, 0.30 if photo else 0.45, brand.bg))
+    if inset is not None and photo is not None:
+        _inset(im, inset, brand, h > 1500)
     d = ImageDraw.Draw(im)
     side = 64
     story = h > 1500

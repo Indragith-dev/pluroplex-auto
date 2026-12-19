@@ -2,7 +2,7 @@
 
 usage: python src/plan.py [--slot 12:00] [--date 2026-12-18]
 """
-import argparse, datetime as dt, glob, json, os, sys
+import argparse, datetime as dt, glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gather, images, reel, render, writer
 
@@ -77,7 +77,7 @@ def main():
     good.sort(key=lambda cw: -(cw[1]['relevance'] * 2 + cw[0]['score']))
 
     slot_start = dt.datetime.fromisoformat(f'{date}T{slot}') - dt.timedelta(minutes=cfg['timezone_offset_minutes'])
-    items, used, used_photos, photos, no_photo = [], set(), set(), {}, []
+    items, used, used_photos, photos, no_photo, insets = [], set(), set(), {}, [], {}
 
     def has_photo(c, w):
         """A story only goes out with a real photo; otherwise it is dropped and the next one is tried."""
@@ -89,7 +89,13 @@ def main():
                             ok=None if w.get('subject_kind') == 'place' else clear_face)
             pic = render.load_photo(p['data']) if p else None
             photos[c['id']] = (p, pic) if pic else None
-            if pic: used_photos.add(p['page'])
+            if pic:
+                used_photos.add(p['page'])
+                ins = w.get('inset_subjects') or []
+                q = images.find(ins, '', used_photos | {p['page']}) if ins else None
+                ipic = render.load_photo(q['data']) if q else None
+                if ipic:
+                    insets[c['id']] = (q, ipic); used_photos.add(q['page'])
             else: no_photo.append(f"{w['headline']} (tried {w.get('image_subjects')})")
         return photos[c['id']] is not None
 
@@ -122,18 +128,21 @@ def main():
         out = f"{cap}\n\n{tags}"
         return out + f"\n\n{credit}" if credit else out
 
+    for _, w in posts + stories:
+        w['tag'] = re.sub(r'^MOL+Y*W+O+D(?= |$)', 'MOLLYWOOD', (w.get('tag') or '').upper())
     for kind, group in (('post', posts), ('story', stories), ('reel', reels)):
         for i, (c, w) in enumerate(group):
             offset = int(spread * i / max(1, len(group))) + {'post': 0, 'story': 20, 'reel': 45}[kind]
             when = slot_start + dt.timedelta(minutes=offset)
             photo, pic = photos[c['id']]
-            credit = photo['credit']
+            iphoto, ipic = insets.get(c['id'], (None, None))
+            credit = photo['credit'] + (f"; inset: {iphoto['credit'].replace('Photo: ', '')}" if iphoto and iphoto.get('credit') else '')
             src_line = f"Source: {c['source']}"
             stem = f"{kind}{i + 1}"
             files = []
             if kind == 'post':
                 cov = render.cover(brand, w['headline'], w['tag'], w.get('highlight', ''), pic,
-                                   credit or src_line, render.POST, keyword=w['tag'])
+                                   credit or src_line, render.POST, keyword=w['tag'], inset=ipic)
                 files.append(render.save_jpeg(cov, os.path.join(slot_dir, f'{stem}_1.jpg')))
                 if w.get('bullets'):
                     files.append(render.save_jpeg(render.text_slide(brand, w.get('slide_title', ''), w['bullets'], 2, 3),
@@ -143,18 +152,19 @@ def main():
             elif kind == 'reel':
                 card = os.path.join(slot_dir, f'{stem}_card.jpg')
                 render.save_jpeg(render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
-                                              pic, credit or src_line, render.STORY, keyword=w['tag']), card)
+                                              pic, credit or src_line, render.STORY, keyword=w['tag'], inset=ipic), card)
                 files.append(reel.make_reel(card, os.path.join(slot_dir, f'{stem}.mp4')))
                 os.remove(card)
                 caption = full_caption(w, credit)
             else:
                 st = render.cover(brand, w.get('story_headline') or w['headline'], w['tag'], w.get('highlight', ''),
-                                  pic, credit or src_line, render.STORY, keyword=w['tag'])
+                                  pic, credit or src_line, render.STORY, keyword=w['tag'], inset=ipic)
                 files.append(render.save_jpeg(st, os.path.join(slot_dir, f'{stem}.jpg')))
                 caption = ''
             items.append({'kind': kind, 'topic': c['topic'], 'title': c['title'], 'source': c['source'],
                           'source_url': c['url'], 'relevance': w['relevance'], 'score': c['score'],
                           'headline': w['headline'], 'caption': caption, 'keywords': w.get('keywords', []),
+                          'tag': w['tag'], 'photo_page': photo.get('page', ''), 'inset_page': iphoto.get('page', '') if iphoto else '',
                           'alt_text': (w.get('alt_text') or w['headline'])[:500] if kind == 'post' else '',
                           'files': [os.path.relpath(f, ROOT).replace('\\', '/') for f in files],
                           'scheduled_utc': when.strftime('%Y-%m-%dT%H:%M:%SZ'), 'status': 'queued'})
