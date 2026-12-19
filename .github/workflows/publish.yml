@@ -1,33 +1,38 @@
 name: Publish due posts
 
+# Main trigger: you merge (approve) a slot PR -> this starts at once, stays up and posts each item at its time,
+# picking up any other slots you approve meanwhile. GitHub's timers are unreliable on new repos, so the
+# 20-minute timer is only a backup.
 on:
+  pull_request:
+    types: [closed]
+    branches: [main]
   schedule:
-    - cron: '*/20 * * * *'
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
-concurrency: publish
+concurrency: publish   # one publisher at a time; a run that arrives meanwhile waits its turn
 
 jobs:
   publish:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'slot/'))
     runs-on: ubuntu-latest
     env: { PYTHONUNBUFFERED: "1" }
-    timeout-minutes: 15
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with: { ref: main }
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
       - run: pip install requests
-      - name: Publish
+      - name: Publish (stays up while approved posts are waiting, up to 5.5 h)
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-        run: python src/publish.py --max 2
-      - name: Save status
         run: |
           git config user.name "pluroplex-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add queue
-          git diff --cached --quiet || (git commit -m "Publish status" && for i in 1 2 3 4 5; do git pull --rebase && git push && break; sleep 20; done)
+          python src/publish.py --max 1 --follow 5.5
