@@ -116,6 +116,28 @@ def person_photo_ok(photo):
     return not faces(photo) and photo.height >= photo.width * 1.15
 
 
+def _framed(photo, size, f):
+    """Shrink a tight close-up so head to chin sits in the top part of the card, over a blurred, darkened
+    copy of the same photo; the edges fade into it so there is no hard box."""
+    tw, th = size
+    rgb = photo.convert('RGB')
+    bg = ImageOps.fit(rgb, size, Image.LANCZOS, centering=(0.5, 0.3)).filter(ImageFilter.GaussianBlur(40))
+    bg = Image.blend(bg, Image.new('RGB', size, (10, 10, 12)), 0.45)
+    s = th * 0.36 / f[3]                                   # face box = 36% of the card height
+    pw, ph = int(photo.size[0] * s), int(photo.size[1] * s)
+    fg = rgb.resize((pw, ph), Image.LANCZOS)
+    cx = (f[0] + f[2] / 2) * s
+    x = int(tw / 2 - cx); y = int(th * 0.07 - (f[1] - f[3] * 0.15) * s)
+    mask = Image.new('L', (pw, ph), 255)
+    feather = int(min(pw, ph) * 0.08)
+    d = ImageDraw.Draw(mask)
+    for i in range(feather):   # soft edges on all four sides
+        a = int(255 * i / feather)
+        d.rectangle((i, i, pw - 1 - i, ph - 1 - i), outline=a)
+    bg.paste(fg, (x, y), mask)
+    return bg
+
+
 def _cover(photo, size):
     """Crop to the card, keeping the main face in frame (eyes about a third of the way down)."""
     f = main_face(photo)
@@ -123,9 +145,12 @@ def _cover(photo, size):
         return ImageOps.fit(photo.convert('RGB'), size, Image.LANCZOS, centering=(0.5, 0.35))
     W, H = photo.size; tw, th = size
     s = max(tw / W, th / H)
+    if f[3] * s > th * 0.40:   # tight close-up: the face would fill the card and sit under the headline
+        return _framed(photo, size, f)
     cw, ch = tw / s, th / s                               # crop box in photo pixels
     cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2
     x0 = min(max(0, cx - cw / 2), W - cw); y0 = min(max(0, cy - ch * 0.32), H - ch)
+    y0 = max(0, min(y0, f[1] - f[3] * 0.4))              # keep the whole head: never cut into hair or forehead
     return photo.convert('RGB').crop((int(x0), int(y0), int(x0 + cw), int(y0 + ch))).resize(size, Image.LANCZOS)
 
 
