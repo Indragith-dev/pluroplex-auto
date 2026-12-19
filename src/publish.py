@@ -62,7 +62,7 @@ def quota(cfg):
         js = call('GET', f"{graph(cfg)}/{os.environ['IG_USER_ID']}/content_publishing_limit", fields='quota_usage,config')
         d = js['data'][0]; return d.get('quota_usage', 0), d.get('config', {}).get('quota_total', 50)
     except Exception as e:
-        print('quota check failed:', e); return 0, 50
+        sys.exit(f'Instagram connection failed (check IG_ACCESS_TOKEN and IG_USER_ID): {e}')
 
 
 def git(*args):
@@ -124,6 +124,7 @@ def run_once(a):
         return
     if not a.dry_run:
         used, total = quota(cfg)
+        print(f'Instagram connected: {used}/{total} API posts used in the last 24 h')
         if used >= total - 2:
             sys.exit(f'Instagram publishing quota nearly used: {used}/{total}')
     for m in sorted(glob.glob(os.path.join(ROOT, 'queue', '*', '*', 'manifest.json'))):
